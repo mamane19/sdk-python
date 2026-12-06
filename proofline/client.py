@@ -597,10 +597,12 @@ class ProoflineClient(Operations):
         """Wait for several reviews under one shared deadline.
 
         Every review keeps its own polling, retry and commit-pin policy; the
-        batch holds all of them to one deadline. A review that starts after
-        that deadline has passed returns TIMED_OUT without a request, and an
-        error on one review records a FAILED outcome for that review while
-        the others keep going. The sync client waits in the order given; the
+        batch holds all of them to one deadline. A review reached after that
+        deadline gets a single read, so one that already finished is
+        reported COMPLETED rather than TIMED_OUT; each such read can run the
+        batch past the deadline by one request. An error on one review
+        records a FAILED outcome for that review while the others keep
+        going. The sync client waits in the order given; the
         async client waits concurrently. A review named twice is waited on
         once.
         """
@@ -613,20 +615,19 @@ class ProoflineClient(Operations):
         results: dict[UUID, ReviewOutcome] = {}
         deadline = _transport.monotonic() + timeout
         for review_id in dict.fromkeys(review_ids):
-            url = _review_url(self._base_url, organization_id, review_id)
-            budget = timeout if timeout == 0 else max(0.0, deadline - _transport.monotonic())
-            if timeout == 0 or budget > 0:
-                try:
-                    results[review_id] = self.wait_for_review(
-                        organization_id,
-                        review_id,
-                        timeout=budget,
-                        head_commit_sha=shas.get(review_id),
-                    )
-                except ProoflineError as error:
-                    results[review_id] = ReviewOutcome("FAILED", url, reason=str(error))
-            else:
-                results[review_id] = ReviewOutcome("TIMED_OUT", url)
+            # A spent budget becomes timeout=0, one read, so a review that
+            # already finished is reported as it is, not as TIMED_OUT.
+            budget = max(0.0, deadline - _transport.monotonic())
+            try:
+                results[review_id] = self.wait_for_review(
+                    organization_id,
+                    review_id,
+                    timeout=budget,
+                    head_commit_sha=shas.get(review_id),
+                )
+            except ProoflineError as error:
+                url = _review_url(self._base_url, organization_id, review_id)
+                results[review_id] = ReviewOutcome("FAILED", url, reason=str(error))
         return results
 
 
@@ -1041,20 +1042,17 @@ class AsyncProoflineClient(AsyncOperations):
         deadline = _transport.monotonic() + timeout
 
         async def wait_one(review_id: UUID) -> None:
-            url = _review_url(self._base_url, organization_id, review_id)
-            budget = timeout if timeout == 0 else max(0.0, deadline - _transport.monotonic())
-            if timeout == 0 or budget > 0:
-                try:
-                    results[review_id] = await self.wait_for_review(
-                        organization_id,
-                        review_id,
-                        timeout=budget,
-                        head_commit_sha=shas.get(review_id),
-                    )
-                except ProoflineError as error:
-                    results[review_id] = ReviewOutcome("FAILED", url, reason=str(error))
-            else:
-                results[review_id] = ReviewOutcome("TIMED_OUT", url)
+            budget = max(0.0, deadline - _transport.monotonic())
+            try:
+                results[review_id] = await self.wait_for_review(
+                    organization_id,
+                    review_id,
+                    timeout=budget,
+                    head_commit_sha=shas.get(review_id),
+                )
+            except ProoflineError as error:
+                url = _review_url(self._base_url, organization_id, review_id)
+                results[review_id] = ReviewOutcome("FAILED", url, reason=str(error))
 
         async with anyio.create_task_group() as tasks:
             for review_id in dict.fromkeys(review_ids):

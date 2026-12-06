@@ -112,7 +112,7 @@ for review_id, outcome in outcomes.items():
     print(review_id, outcome.status, outcome.reason)
 ```
 
-Each review keeps its own polling, retry and commit-pin policy; the batch shares one deadline. A review that starts after the deadline has passed returns `TIMED_OUT` without a request, and an error on one review records a `FAILED` outcome carrying the error's detail while the others keep going. `timeout=0` reads each review once. `head_commit_shas` maps a review ID to the commit to pin, as `head_commit_sha` does for one review, and a review named twice is waited on once. The async client waits concurrently; the sync client waits in the order given.
+Each review keeps its own polling, retry and commit-pin policy; the batch shares one deadline. A review reached after the deadline gets a single read, so one that already finished is reported `COMPLETED` rather than `TIMED_OUT` (each such read can run the batch past the deadline by one request), and an error on one review records a `FAILED` outcome carrying the error's detail while the others keep going. `timeout=0` reads each review once. `head_commit_shas` maps a review ID to the commit to pin, as `head_commit_sha` does for one review, and a review named twice is waited on once. The async client waits concurrently; the sync client waits in the order given.
 
 ## Review exports
 

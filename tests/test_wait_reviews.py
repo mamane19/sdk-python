@@ -114,11 +114,37 @@ async def test_wait_for_reviews_shared_deadline_ends_the_unreached_waits(
         assert results[FINDING].status == "TIMED_OUT"
         assert results[REVIEW].review.id == REVIEW
         if mode == "sync":
-            # The first wait spends the whole deadline; the next starts after
-            # it and is answered without a request.
+            # The first wait spends the whole deadline; the next is read once
+            # after it instead of being reported unread.
             assert clock.delays == [5, 7]
-            assert all(request.path.endswith(f"/reviews/{REVIEW}") for request in server.requests)
-    assert len(server.requests) == (4 if mode == "async" else 2)
+            read = [requested_review(request) for request in server.requests]
+            assert read == [REVIEW, REVIEW, FINDING]
+    assert len(server.requests) == (4 if mode == "async" else 3)
+
+
+@MODES
+async def test_wait_for_reviews_reports_a_finished_review_after_the_deadline(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The sync client reaches FINDING only after REVIEW spent the deadline.
+    # FINDING finished long ago, so both clients must report it COMPLETED.
+    Clock(monkeypatch)
+
+    def respond(request: Request, index: int) -> Reply:
+        if requested_review(request) == FINDING:
+            done = review()
+            done["id"] = str(FINDING)
+            return Reply(body=done)
+        body = review("RUNNING")
+        body["id"] = str(REVIEW)
+        body.update(assessment_count=0, assessments=[], code_assessment=code_assessment("RUNNING"))
+        return Reply(body=body)
+
+    with Server(respond) as server:
+        async with session(mode, server.url) as client:
+            results = await call(client, "wait_for_reviews", ORG, [REVIEW, FINDING], timeout=12)
+    assert results[REVIEW].status == "TIMED_OUT"
+    assert results[FINDING].status == "COMPLETED"
 
 
 @MODES
